@@ -1,0 +1,43 @@
+{
+  "name": "@st3v3nmw/opencode-sandbox",
+  "version": "0.1.0",
+  "description": "An OS sandbox for OpenCode, so your agent keeps working while you're away.",
+  "keywords": ["opencode", "opencode-plugin", "ai-agents", "ai-safety", "developer-tools", "sandbox"],
+  "type": "module",
+  "license": "MIT",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "homepage": "https://github.com/st3v3nmw/opencode-sandbox#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/st3v3nmw/opencode-sandbox.git"
+  },
+  "bugs": {
+    "url": "https://github.com/st3v3nmw/opencode-sandbox/issues"
+  },
+  "bin": {
+    "opencode-sandbox": "./cli/index.ts"
+  },
+  "files": ["src", "cli", "docs", "README.md", "LICENSE"],
+  "engines": {
+    "bun": ">=1.2"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "test": "bun test",
+    "typecheck": "tsc --noEmit",
+    "stats": "bun run cli/stats.ts",
+    "policy": "bun run cli/policy.ts"
+  },
+  "peerDependencies": {
+    "@opencode/plugin": ">=2.3.0 <3"
+  },
+  "devDependencies": {
+    "@opencode/plugin": "2.3.0",
+    "@types/bun": "latest",
+    "typescript": "latest"
+  }
+}
