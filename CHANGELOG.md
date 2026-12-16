@@ -2,7 +2,7 @@
 
 All notable changes are listed here, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.1.0] - 2026-12-16
 
 First release. An OS sandbox for OpenCode, so an agent keeps working while you are away. It continues [opencode-unattended](https://github.com/st3v3nmw/opencode-unattended) after that project dropped its permission judge. Allow what the agent may do in your permission rules, deny what must never run, and let the sandbox be the boundary.
 
@@ -15,4 +15,4 @@ First release. An OS sandbox for OpenCode, so an agent keeps working while you a
 - A monthly audit log of what the sandbox refused and every connection through its proxy, and `opencode-sandbox stats`, which reports `ALLOWED` and `DENIED` per action and per month.
 - `opencode-sandbox policy`, which prints what the sandbox protects in each project, where each entry came from, and whether it is running there.
 
-[Unreleased]: https://github.com/st3v3nmw/opencode-sandbox/commits/main
+[0.1.0]: https://github.com/st3v3nmw/opencode-sandbox/releases/tag/v0.1.0
