@@ -1,6 +1,6 @@
 {
   "name": "@st3v3nmw/opencode-sandbox",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "An OS sandbox for OpenCode, so your agent keeps working while you're away.",
   "keywords": ["opencode", "opencode-plugin", "ai-agents", "ai-safety", "developer-tools", "sandbox"],
   "type": "module",

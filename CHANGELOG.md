@@ -4,6 +4,8 @@ All notable changes are listed here, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-17
+
 ### Removed
 
 - **Breaking:** the `enabled` option. The sandbox is on whenever the plugin is loaded, so a config that set `"enabled": false` now gets a sandbox. To turn it off, remove the plugin from your OpenCode config. A leftover `enabled` is warned about and ignored.
@@ -36,5 +38,6 @@ First release. An OS sandbox for OpenCode, so an agent keeps working while you a
 - A monthly audit log of what the sandbox refused and every connection through its proxy, and `opencode-sandbox stats`, which reports `ALLOWED` and `DENIED` per action and per month.
 - `opencode-sandbox policy`, which prints what the sandbox protects in each project, where each entry came from, and whether it is running there.
 
-[Unreleased]: https://github.com/st3v3nmw/opencode-sandbox/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/st3v3nmw/opencode-sandbox/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/st3v3nmw/opencode-sandbox/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/st3v3nmw/opencode-sandbox/releases/tag/v0.1.0
