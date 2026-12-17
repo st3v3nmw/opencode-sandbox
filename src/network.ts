@@ -5,9 +5,13 @@ import { createServer as createHttpServer, request as httpRequest, type Incoming
 import { connect as netConnect, createServer as createNetServer, isIP, type AddressInfo, type Socket } from "node:net"
 import { dirname, join } from "node:path"
 
-/** `deny` cuts off all network and unix sockets. `loopback` leaves this machine's own addresses: macOS lets a command reach them directly, while on Linux they are reached through the proxy, so only programs that honor proxy settings can use them. */
-export const NETWORKS = ["allow", "deny", "loopback"] as const
+/** `allow` leaves the network open. `deny` cuts off all network and unix sockets. A host allowlist is anything in between. */
+export const NETWORKS = ["allow", "deny"] as const
 export type NetworkMode = (typeof NETWORKS)[number]
+
+/** Named sets of addresses that an allowlist entry such as `@loopback` or `@private:443` opens. Nothing else opens them. */
+export const GROUPS = ["loopback", "private", "link-local"] as const
+export type Group = (typeof GROUPS)[number]
 
 /** Domain-allowlisted networking enforced through a host-side HTTP/CONNECT proxy and in-process tool guards. */
 export interface NetworkAllowlist {
@@ -18,17 +22,43 @@ export type Network = NetworkMode | NetworkAllowlist
 
 export const isAllowlist = (network: Network): network is NetworkAllowlist => typeof network === "object" && network !== null
 
-export interface AllowRule {
+/** A host or a `*.domain`, on its port, or on 80 and 443 when it has none. */
+export interface HostRule {
   raw: string
   host: string
   wildcard: boolean
   port?: number
 }
 
+/** The addresses of a group, on its port, or on every port when it has none. */
+export interface GroupRule {
+  raw: string
+  group: Group
+  port?: number
+}
+
+export type AllowRule = HostRule | GroupRule
+
+const isGroupRule = (rule: AllowRule): rule is GroupRule => "group" in rule
+
 const LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
+
+function parsePort(entry: string, text: string): number {
+  const port = /^\d+$/.test(text) ? Number(text) : NaN
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error(`invalid port in "${entry}": port must be an integer between 1 and 65535`)
+  return port
+}
+
+function parseGroupRule(entry: string, raw: string): GroupRule {
+  const colon = raw.indexOf(":")
+  const name = (colon === -1 ? raw : raw.slice(0, colon)).slice(1)
+  if (!GROUPS.includes(name as Group)) throw new Error(`unknown group "${raw}": the groups are ${GROUPS.map((group) => `@${group}`).join(", ")}`)
+  return { raw, group: name as Group, ...(colon === -1 ? {} : { port: parsePort(entry, raw.slice(colon + 1)) }) }
+}
 
 export function parseAllowRule(entry: string): AllowRule {
   const raw = entry.trim()
+  if (raw.startsWith("@") && !/\s/.test(raw)) return parseGroupRule(entry, raw)
   if (!raw || /\s/.test(raw) || /[:/@?#]/.test(raw.replace(/:\d+$/, ""))) {
     throw new Error(`invalid host "${entry}": use a hostname such as "proxy.golang.org" or "*.github.com" (optionally with :port)`)
   }
@@ -67,7 +97,7 @@ export function parseAllowRule(entry: string): AllowRule {
     throw new Error(`invalid host "${entry}": * is only allowed as a leading subdomain wildcard such as "*.github.com"`)
   }
   if (isIP(normalized) !== 0) {
-    throw new Error(`invalid host "${entry}": IP literals are not allowed in host allowlists`)
+    throw new Error(`invalid host "${entry}": IP literals are not allowed in host allowlists, use @loopback, @private or @link-local to open addresses`)
   }
 
   const labels = normalized.split(".")
@@ -94,21 +124,23 @@ export function hasSshRule(network: Network): boolean {
   return compileAllowlist(network.allow).some((rule) => rule.port === 22)
 }
 
+/** Whether the allowlist opens a group, which is what lets this machine's own addresses through the proxy. */
+export function hasGroup(network: Network, group: Group): boolean {
+  if (!isAllowlist(network)) return false
+  return compileAllowlist(network.allow).some((rule) => isGroupRule(rule) && rule.group === group)
+}
+
 export function matchHost(host: string, port: number, rules: readonly AllowRule[]): boolean {
   const normalized = normalizeHost(host)
   if (!normalized || isIP(normalized) !== 0) return false
   for (const rule of rules) {
+    if (isGroupRule(rule)) continue
     const portOk = rule.port !== undefined ? port === rule.port : port === 80 || port === 443
     if (!portOk) continue
     const hostOk = rule.wildcard ? normalized.endsWith("." + rule.host) : normalized === rule.host
     if (hostOk) return true
   }
   return false
-}
-
-export function isLoopbackHost(host: string): boolean {
-  const normalized = normalizeHost(host)
-  return normalized === "localhost" || normalized === "127.0.0.1" || normalized === "::1"
 }
 
 function parseIPv4(ip: string): [number, number, number, number] | undefined {
@@ -124,21 +156,11 @@ function parseIPv4(ip: string): [number, number, number, number] | undefined {
   return nums as [number, number, number, number]
 }
 
-function isPrivateIPv4([a, b, c]: [number, number, number, number]): boolean {
-  if (a === 0) return true // 0.0.0.0/8
-  if (a === 10) return true // 10.0.0.0/8
-  if (a === 100 && b >= 64 && b <= 127) return true // 100.64.0.0/10 (CGNAT)
-  if (a === 127) return true // 127.0.0.0/8 (loopback)
-  if (a === 169 && b === 254) return true // 169.254.0.0/16 (link-local & cloud metadata)
-  if (a === 172 && b >= 16 && b <= 31) return true // 172.16.0.0/12
-  if (a === 192 && b === 0 && c === 0) return true // 192.0.0.0/24
-  if (a === 192 && b === 0 && c === 2) return true // 192.0.2.0/24 (TEST-NET-1)
-  if (a === 192 && b === 168) return true // 192.168.0.0/16
-  if (a === 198 && (b === 18 || b === 19)) return true // 198.18.0.0/15
-  if (a === 198 && b === 51 && c === 100) return true // 198.51.100.0/24 (TEST-NET-2)
-  if (a === 203 && b === 0 && c === 113) return true // 203.0.113.0/24 (TEST-NET-3)
-  if (a >= 224) return true // multicast (224/4) & reserved (240/4)
-  return false
+function classifyIPv4([a, b]: [number, number, number, number]): Group | undefined {
+  if (a === 127 || a === 0) return "loopback"
+  if (a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)) return "private"
+  if (a === 169 && b === 254) return "link-local"
+  return undefined
 }
 
 function parseIPv6(ip: string): number[] | undefined {
@@ -179,40 +201,27 @@ function parseIPv6(ip: string): number[] | undefined {
   return [...left, ...new Array<number>(missing).fill(0), ...right]
 }
 
-export function isPrivateIP(ip: string): boolean {
+/** The group an address belongs to, or nothing when it is in none of them. */
+export function classifyAddress(ip: string): Group | undefined {
   const clean = ip.trim()
   const kind = isIP(clean.split("%")[0]!)
   if (kind === 4) {
     const v4 = parseIPv4(clean)
-    return v4 ? isPrivateIPv4(v4) : true
+    return v4 ? classifyIPv4(v4) : undefined
   }
-  if (kind === 6) {
-    const words = parseIPv6(clean)
-    if (!words) return true
-    const [w0, w1, w2, w3, w4, w5, w6, w7] = words as [number, number, number, number, number, number, number, number]
-    const allZero6 = w0 === 0 && w1 === 0 && w2 === 0 && w3 === 0 && w4 === 0 && w5 === 0
-    if (allZero6 && w6 === 0 && (w7 === 0 || w7 === 1)) return true // :: and ::1
-    if (w0 === 0 && w1 === 0 && w2 === 0 && w3 === 0 && w4 === 0 && w5 === 0xffff) {
-      // IPv4-mapped ::ffff:0:0/96
-      return isPrivateIPv4([w6 >> 8, w6 & 0xff, w7 >> 8, w7 & 0xff])
-    }
-    if (w0 === 0x0064 && w1 === 0xff9b && w2 === 0 && w3 === 0 && w4 === 0 && w5 === 0) {
-      // NAT64 well-known prefix 64:ff9b::/96
-      return isPrivateIPv4([w6 >> 8, w6 & 0xff, w7 >> 8, w7 & 0xff])
-    }
-    if (allZero6) {
-      // Deprecated IPv4-compatible ::/96
-      return isPrivateIPv4([w6 >> 8, w6 & 0xff, w7 >> 8, w7 & 0xff])
-    }
-    if (w0 === 0x0100 && w1 === 0 && w2 === 0 && w3 === 0) return true // 100::/64 discard
-    if (w0 === 0x2001 && w1 === 0x0db8) return true // 2001:db8::/32 documentation
-    if ((w0 & 0xfe00) === 0xfc00) return true // fc00::/7 ULA
-    if ((w0 & 0xffc0) === 0xfe80) return true // fe80::/10 link-local
-    if ((w0 & 0xffc0) === 0xfec0) return true // fec0::/10 site-local
-    if ((w0 & 0xff00) === 0xff00) return true // ff00::/8 multicast
-    return false
-  }
-  return true
+  if (kind !== 6) return undefined
+  const words = parseIPv6(clean)
+  if (!words) return undefined
+  const [w0, w1, w2, w3, w4, w5, w6, w7] = words as [number, number, number, number, number, number, number, number]
+  const v4 = (): Group | undefined => classifyIPv4([w6 >> 8, w6 & 0xff, w7 >> 8, w7 & 0xff])
+  const zeros = w0 === 0 && w1 === 0 && w2 === 0 && w3 === 0 && w4 === 0
+  if (zeros && w5 === 0 && w6 === 0 && (w7 === 0 || w7 === 1)) return "loopback" // :: and ::1
+  if (zeros && w5 === 0xffff) return v4() // IPv4-mapped ::ffff:0:0/96
+  if (w0 === 0x0064 && w1 === 0xff9b && w2 === 0 && w3 === 0 && w4 === 0 && w5 === 0) return v4() // NAT64 64:ff9b::/96
+  if (zeros && w5 === 0) return v4() // deprecated IPv4-compatible ::/96
+  if ((w0 & 0xfe00) === 0xfc00) return "private" // fc00::/7
+  if ((w0 & 0xffc0) === 0xfe80) return "link-local" // fe80::/10
+  return undefined
 }
 
 export interface LookupAddress {
@@ -229,9 +238,10 @@ export const defaultLookup: HostLookup = async (host) => {
 
 export type ResolveResult =
   | { ok: true; address: string; family: 4 | 6 }
-  | { ok: false; kind: "private" | "dns"; reason: string }
+  | { ok: false; kind: "address" | "dns"; reason: string }
 
-export async function resolvePublicHost(host: string, lookup: HostLookup = defaultLookup): Promise<ResolveResult> {
+/** Resolves `host`, and refuses it when any address is in a group that `opened` does not open. */
+export async function resolveHost(host: string, opened: (group: Group) => boolean, lookup: HostLookup = defaultLookup): Promise<ResolveResult> {
   let records: readonly LookupAddress[]
   try {
     records = await lookup(host)
@@ -240,41 +250,47 @@ export async function resolvePublicHost(host: string, lookup: HostLookup = defau
   }
   if (records.length === 0) return { ok: false, kind: "dns", reason: "no DNS records" }
   for (const record of records) {
-    if (isPrivateIP(record.address)) {
-      return { ok: false, kind: "private", reason: `${host} resolved to private address ${record.address}` }
+    const group = classifyAddress(record.address)
+    if (group !== undefined && !opened(group)) {
+      return { ok: false, kind: "address", reason: `${host} resolved to the ${group} address ${record.address}, which the allowlist does not open (@${group})` }
     }
   }
   return { ok: true, address: records[0]!.address, family: records[0]!.family }
 }
 
-/** Why the proxy refused: `unlisted` for a host outside the policy, `private` for one that resolves to an address a public host should not have, `dns` for one that does not resolve. */
+/** Why the proxy refused: `unlisted` for a destination outside the allowlist, `address` for one that resolves into a group it does not open, `dns` for one that does not resolve. */
 export type Admission =
   | { ok: true; address: string; family: 4 | 6 }
-  | { ok: false; kind: "unlisted" | "private" | "dns"; reason: string }
+  | { ok: false; kind: "unlisted" | "address" | "dns"; reason: string }
 
 export interface AdmitPolicy {
   rules: readonly AllowRule[]
   lookup: HostLookup
-  /** Admit only this machine's own addresses, on any port, instead of the hosts in `rules`. */
-  loopback?: boolean
 }
 
-/** Decides whether the proxy may connect to `host:port`, and where. */
-export async function admit(host: string, port: number, { rules, lookup, loopback = false }: AdmitPolicy): Promise<Admission> {
-  if (loopback) {
-    if (!isLoopbackHost(host)) return { ok: false, kind: "unlisted", reason: "only this machine's own addresses are reachable" }
-    return normalizeHost(host) === "::1" ? { ok: true, address: "::1", family: 6 } : { ok: true, address: "127.0.0.1", family: 4 }
+/** Whether `rules` open `group` on `port`. */
+export const opens = (rules: readonly AllowRule[], group: Group, port: number): boolean =>
+  rules.some((rule) => isGroupRule(rule) && rule.group === group && (rule.port === undefined || rule.port === port))
+
+/**
+ * Decides whether the proxy may connect to `host:port`, and where. A hostname must be listed, and then every address it resolves to must be public or in a group
+ * the list opens. An address is let through by its group alone, and an unlisted name is never looked up.
+ */
+export async function admit(host: string, port: number, { rules, lookup }: AdmitPolicy): Promise<Admission> {
+  const normalized = normalizeHost(host)
+  const family = isIP(normalized)
+  if (family !== 0) {
+    const group = classifyAddress(normalized)
+    if (group === undefined) return { ok: false, kind: "unlisted", reason: "IP addresses are allowed only through a group such as @loopback or @private" }
+    if (!opens(rules, group, port)) return { ok: false, kind: "unlisted", reason: `the ${group} addresses are not open (@${group})` }
+    return { ok: true, address: normalized, family: family === 6 ? 6 : 4 }
   }
-  if (!matchHost(host, port, rules)) return { ok: false, kind: "unlisted", reason: "host not in allowlist" }
-  const resolved = await resolvePublicHost(host, lookup)
-  return resolved.ok ? resolved : { ok: false, kind: resolved.kind, reason: resolved.reason }
-}
-
-export interface NetworkDecision {
-  effect: "allow" | "deny"
-  host: string
-  port: number
-  reason?: string
+  if (normalized === "localhost" || normalized.endsWith(".localhost")) {
+    if (!opens(rules, "loopback", port)) return { ok: false, kind: "unlisted", reason: "the loopback addresses are not open (@loopback)" }
+    return { ok: true, address: "127.0.0.1", family: 4 }
+  }
+  if (!matchHost(normalized, port, rules)) return { ok: false, kind: "unlisted", reason: "host not in allowlist" }
+  return resolveHost(normalized, (group) => opens(rules, group, port), lookup)
 }
 
 export type ProxyEndpoint =
@@ -288,10 +304,7 @@ export interface NetworkProxy {
 
 export interface ProxyOptions {
   rules: readonly AllowRule[]
-  /** Admit this machine's own addresses instead of the hosts in `rules`. */
-  loopback?: boolean
   listen: { kind: "unix"; path: string } | { kind: "tcp"; host?: string; port?: number }
-  onDecision?: (decision: NetworkDecision) => void
   lookup?: HostLookup
   connectTimeoutMs?: number
 }
@@ -340,7 +353,6 @@ function handleSocks5(
   policy: AdmitPolicy,
   connectTimeoutMs: number,
   track: (s: Socket) => void,
-  onDecision?: (d: NetworkDecision) => void,
 ) {
   let buf = initial
   let stage: "greeting" | "request" | "done" = "greeting"
@@ -385,7 +397,6 @@ function handleSocks5(
       const atyp = buf[3]!
       let headerLen = 0
       let host = ""
-      let isIpLiteral = false
 
       if (atyp === 0x03) {
         if (buf.length < 5) return
@@ -397,13 +408,11 @@ function handleSocks5(
         headerLen = 4 + 4 + 2
         if (buf.length < headerLen) return
         host = formatIPv4Bytes(buf, 4)
-        isIpLiteral = true
       } else if (atyp === 0x04) {
         headerLen = 4 + 16 + 2
         if (buf.length < headerLen) return
         const bytes = buf.subarray(4, 20)
-        host = bytes.subarray(0, 15).every((b) => b === 0) && bytes[15] === 1 ? "::1" : "ipv6-literal"
-        isIpLiteral = true
+        host = Array.from({ length: 8 }, (_, i) => bytes.readUInt16BE(i * 2).toString(16)).join(":")
       } else {
         fail(0x08) // Address type not supported
         return
@@ -420,12 +429,6 @@ function handleSocks5(
         return
       }
 
-      if (isIpLiteral && !policy.loopback) {
-        onDecision?.({ effect: "deny", host, port, reason: "IP literals are not allowed; use socks5h:// with a hostname" })
-        fail(0x02) // Connection not allowed by ruleset
-        return
-      }
-
       const normalized = normalizeHost(host)
 
       void (async () => {
@@ -435,12 +438,9 @@ function handleSocks5(
             fail(0x04) // Host unreachable
             return
           }
-          onDecision?.({ effect: "deny", host: normalized, port, reason: resolved.reason })
           fail(0x02)
           return
         }
-
-        onDecision?.({ effect: "allow", host: normalized, port })
 
         const upstream = netConnect({ host: resolved.address, port, family: resolved.family })
         track(upstream)
@@ -500,14 +500,12 @@ function handleSocks5(
 
 export async function startNetworkProxy({
   rules,
-  loopback = false,
   listen,
-  onDecision,
   lookup = defaultLookup,
   connectTimeoutMs = 15_000,
 }: ProxyOptions): Promise<NetworkProxy> {
   const sockets = new Set<Socket>()
-  const policy: AdmitPolicy = { rules, lookup, loopback }
+  const policy: AdmitPolicy = { rules, lookup }
 
   const track = (socket: Socket) => {
     sockets.add(socket)
@@ -537,7 +535,7 @@ export async function startNetworkProxy({
         return
       }
       if (target.protocol !== "http:") {
-        replyHttpError(res, 403, `Scheme "${target.protocol}" is blocked by sandbox network policy`)
+        replyHttpError(res, 403, `Scheme "${target.protocol}" is blocked by the sandbox policy. Do not reach it another way. If you need it, stop and tell the user.`)
         return
       }
       const host = normalizeHost(target.hostname)
@@ -548,12 +546,9 @@ export async function startNetworkProxy({
           replyHttpError(res, 502, `DNS lookup failed for ${host}: ${resolved.reason}`)
           return
         }
-        onDecision?.({ effect: "deny", host, port, reason: resolved.reason })
-        replyHttpError(res, 403, `Blocked by sandbox network policy: ${resolved.kind === "unlisted" && !loopback ? `${host}:${port}` : resolved.reason}`)
+        replyHttpError(res, 403, `Blocked by the sandbox policy: ${resolved.kind === "unlisted" ? `${host}:${port}` : resolved.reason}. Do not reach it another way. If you need it, stop and tell the user.`)
         return
       }
-
-      onDecision?.({ effect: "allow", host, port })
 
       const headers: Record<string, string | string[] | undefined> = {}
       for (const [k, v] of Object.entries(req.headers)) {
@@ -609,12 +604,9 @@ export async function startNetworkProxy({
           replySocketError(clientSocket, 502, "Bad Gateway", `DNS lookup failed for ${host}: ${resolved.reason}`)
           return
         }
-        onDecision?.({ effect: "deny", host, port, reason: resolved.reason })
-        replySocketError(clientSocket, 403, "Forbidden", `Blocked by sandbox network policy: ${resolved.kind === "unlisted" && !loopback ? `${host}:${port}` : resolved.reason}`)
+        replySocketError(clientSocket, 403, "Forbidden", `Blocked by the sandbox policy: ${resolved.kind === "unlisted" ? `${host}:${port}` : resolved.reason}. Do not reach it another way. If you need it, stop and tell the user.`)
         return
       }
-
-      onDecision?.({ effect: "allow", host, port })
 
       const upstream = netConnect({ host: resolved.address, port, family: resolved.family })
       track(upstream)
@@ -667,7 +659,7 @@ export async function startNetworkProxy({
         return
       }
       if (firstChunk[0] === 0x05) {
-        handleSocks5(socket, firstChunk, policy, connectTimeoutMs, track, onDecision)
+        handleSocks5(socket, firstChunk, policy, connectTimeoutMs, track)
         return
       }
       socket.unshift(firstChunk)
@@ -835,7 +827,7 @@ if (argv[0] === "--connect") {
     env.https_proxy = httpUrl;
     env.ALL_PROXY = socksUrl;
     env.all_proxy = socksUrl;
-    // This machine's own addresses are what the proxy serves in loopback mode, so nothing may bypass it: the sandbox has no loopback of its own to reach them.
+    // When the allowlist opens @loopback the proxy serves this machine's own addresses, so nothing may bypass it: the sandbox has no loopback of its own to reach them.
     const direct = loopback ? "" : "localhost,127.0.0.1,::1";
     env.NO_PROXY = direct;
     env.no_proxy = direct;

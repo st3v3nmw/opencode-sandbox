@@ -3,21 +3,21 @@ import { spawnSync } from "node:child_process"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { split } from "../../src/sandbox/paths.ts"
-import type { Entry } from "../../src/sandbox/policy.ts"
-import { bwrapScript, createSandbox, heldDirs, seatbeltProfile, withHolders } from "../../src/sandbox/wrapper.ts"
+import { split } from "../src/paths.ts"
+import type { Entry } from "../src/policy.ts"
+import { bwrapScript, createSandbox, heldDirs, seatbeltProfile, withHolders } from "../src/wrapper.ts"
 
 const scratch = () => realpathSync(mkdtempSync(join(tmpdir(), "sandbox-wrapper-")))
 const entry = (path: string, level: Entry["level"]): Entry => ({ path, level, from: "config" })
 
 describe("seatbeltProfile, for the network", () => {
-  test("allow adds nothing, deny closes it, and loopback leaves this machine's own addresses", () => {
+  test("allow adds nothing, deny closes it, and an allowlist of @loopback leaves this machine's own addresses", () => {
     const base = seatbeltProfile([entry("/a", "deny")])
     expect(base).not.toContain("network")
     expect(seatbeltProfile([entry("/a", "deny")], [], "allow")).toBe(base)
     const deny = seatbeltProfile([entry("/a", "deny")], [], "deny")
     expect(deny.trimEnd().split("\n").at(-1)).toBe("(deny network*)")
-    const loopback = seatbeltProfile([entry("/a", "deny")], [], "loopback").trimEnd().split("\n")
+    const loopback = seatbeltProfile([entry("/a", "deny")], [], { allow: ["@loopback"] }).trimEnd().split("\n")
     expect(loopback.slice(-4)).toEqual(["(deny network*)", `(allow network-outbound (remote ip "localhost:*"))`, `(allow network-bind (local ip "localhost:*"))`, `(allow network-inbound (local ip "localhost:*"))`])
   })
 })
@@ -152,13 +152,6 @@ describe("bwrapScript", () => {
     expect(script.trimEnd().split("\n").at(-1)).toBe('exec bwrap --dev-bind / / --die-with-parent --unshare-pid --proc /proc "$@"')
   })
 
-  test("writes the deepest entry first, because each option is put in front of the last, so the shallowest comes first to bubblewrap", () => {
-    const lines = script.split("\n")
-    const at = (text: string) => lines.findIndex((line) => line.includes(text))
-    expect(at("'/a/b/c'")).toBeLessThan(at("'/a/b' '/a/b'"))
-    expect(at("'/a/b' '/a/b'")).toBeLessThan(at("--tmpfs '/a'"))
-  })
-
   test("a read-only root is mounted first, and a read-write /dev is bound with device access", () => {
     const base = bwrapScript("/bin/sh", [entry("/", "read-only"), entry("/dev", "read-write"), entry("/work", "read-write")])
     expect(base).toContain(`set -- --ro-bind '/' '/' "$@"`)
@@ -193,25 +186,6 @@ describe("bwrapScript", () => {
     const root = [entry("/", "read-only")]
     expect(bwrapScript("/bin/sh", root, [], "deny")).toContain("--die-with-parent --unshare-net --unshare-pid")
     expect(bwrapScript("/bin/sh", root, [], "allow")).not.toContain("--unshare-net")
-  })
-
-  test("in an empty root, --dev /dev provides standard devices and streams, skips redundant default /dev binds, and still honors explicit /dev overrides", () => {
-    const empty = bwrapScript("/bin/sh", [
-      entry("/", "deny"),
-      { path: "/dev/null", level: "read-write", from: "default" },
-      { path: "/dev/urandom", level: "read-only", from: "default" },
-      { path: "/dev/pts", level: "read-write", from: "default" },
-      entry("/dev/tty", "deny"),
-      entry("/dev/kvm", "read-write"),
-    ])
-    expect(empty).toContain(`set -- --dev /dev "$@"`)
-    expect(empty).not.toContain(`--dev-bind '/dev/pts'`)
-    expect(empty).not.toContain(`--ro-bind '/dev/urandom'`)
-    expect(empty).toContain(`--ro-bind /dev/null '/dev/tty'`)
-    expect(empty).toContain(`--dev-bind '/dev/kvm' '/dev/kvm'`)
-    const roRoot = bwrapScript("/bin/sh", [entry("/", "read-only"), entry("/dev/urandom", "read-only")])
-    expect(roRoot).not.toContain("--dev /dev")
-    expect(roRoot).toContain(`if [ -c '/dev/urandom' ]; then set -- --dev-bind '/dev/urandom' '/dev/urandom'`)
   })
 
   test("a read-only or read-write path inside an already-mounted parent follows symlinks with readlink -f, while one in an unmounted parent mounts directly", () => {
@@ -284,8 +258,8 @@ describe("createSandbox on Linux, where a pattern is listed for each command", (
     expect(at(join(project, "deep", "nested", ".env.local"))).toBeLessThan(at(`'${join(project, "deep")}'`))
   })
 
-  test('network "loopback" unshares the network and starts the shell behind the proxy bridge, since the proxy is what reaches this machine\'s own addresses', () => {
-    const box = createSandbox({ entries: [], dir: join(dir, "sandbox"), platform: "linux", network: "loopback", proxy: { kind: "unix", socketPath: join(dir, "proxy.sock") } })
+  test('an allowlist of @loopback unshares the network and starts the shell behind the proxy bridge, since the proxy is what reaches this machine\'s own addresses', () => {
+    const box = createSandbox({ entries: [], dir: join(dir, "sandbox"), platform: "linux", network: { allow: ["@loopback"] }, proxy: { kind: "unix", socketPath: join(dir, "proxy.sock") } })
     const text = readFileSync(box.wrapper("/bin/sh"), "utf8")
     expect(text).toContain("--unshare-net")
     expect(text).toContain(`--loopback '${join(dir, "proxy.sock")}' '/bin/sh'`)
@@ -339,23 +313,6 @@ describe("createSandbox on macOS, where a pattern is listed to keep the director
     expect(box.gaps()).toEqual([expect.stringContaining(`${join(root, "work", "hooks")} is a symbolic link`)])
   })
 
-  test("a listing that took long is remembered 20 times as long", () => {
-    const dir = join(scratch(), "sandbox")
-    let t = 0
-    let step = 1000
-    const box = createSandbox({ entries: [env], dir, platform: "darwin", now: () => (t += step) })
-    box.wrapper("/bin/sh")
-    step = 0
-    mkdirSync(join(project, "later"), { recursive: true })
-    writeFileSync(join(project, "later", ".env"), "b")
-    t += 16_000
-    box.wrapper("/bin/sh")
-    expect(profiles(dir)).toHaveLength(1)
-    t += 400_000
-    box.wrapper("/bin/sh")
-    expect(profiles(dir)).toHaveLength(2)
-    expect(profiles(dir).some((profile) => profile.includes(join(project, "later")))).toBe(true)
-  })
 })
 
 describe("createSandbox, for the scripts it writes", () => {

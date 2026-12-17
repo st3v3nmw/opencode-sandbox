@@ -2,8 +2,8 @@ import { describe, expect, test } from "bun:test"
 import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { split, dirs } from "../../src/sandbox/paths.ts"
-import { canonical, compare, covers, defaults, effective, holdsDenied, levelOf, resolve, within, type Entry, type Layers } from "../../src/sandbox/policy.ts"
+import { split, dirs } from "../src/paths.ts"
+import { canonical, compare, covers, defaults, effective, holdsDenied, levelOf, resolve, within, type Entry, type Layers } from "../src/policy.ts"
 
 // A real directory, because paths are compared as the kernel sees them, and a made-up /home is not the same everywhere.
 const root = realpathSync(mkdtempSync(join(tmpdir(), "sandbox-policy-")))
@@ -52,11 +52,10 @@ describe("defaults", () => {
     for (const name of [".env.example", ".env.sample", ".env.template", ".env.test", "api/.env.test"]) expect(at(name)).toBe("read-write")
   })
 
-  test("deny the home directory, where credentials live, and open what the programs there need", () => {
+  test("deny the home directory, where credentials live, and open only the PATH directories and git settings in it", () => {
     const files = defaults({ bin: ["/h/.local/bin"], gitFiles: ["/h/.gitconfig-extra"] })
     expect(files["${home}"]).toBe("deny")
-    expect(files["${home}/.cargo/registry"]).toBe("read-write")
-    expect(files["${home}/.cargo"]).toBeUndefined()
+    for (const path of ["${home}/.cargo/registry", "${home}/.rustup", "${home}/.nvm", "${home}/go/pkg", "${data}/uv"]) expect(files[path]).toBeUndefined()
     expect(files["/h/.local/bin"]).toBe("read-only")
     expect(files["/h/.gitconfig-extra"]).toBe("read-only")
   })

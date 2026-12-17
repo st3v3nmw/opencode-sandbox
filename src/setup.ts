@@ -1,10 +1,10 @@
 import { spawnSync } from "node:child_process"
 import { readFileSync, statSync } from "node:fs"
 import { delimiter, dirname, isAbsolute, join, resolve as resolvePath, sep } from "node:path"
-import type { Settings } from "../options.ts"
+import type { Settings } from "./options.ts"
 import { scrub } from "./env.ts"
-import { guard, guardNetwork, type Refused } from "./guard.ts"
-import { compileAllowlist, isAllowlist, proxySocketPath, startNetworkProxy, type NetworkDecision, type NetworkProxy } from "./network.ts"
+import { guard, guardNetwork } from "./guard.ts"
+import { compileAllowlist, isAllowlist, proxySocketPath, startNetworkProxy, type NetworkProxy } from "./network.ts"
 import { PatternError, dirs } from "./paths.ts"
 import { canonical, defaults, effective, projectKey, resolve, within } from "./policy.ts"
 import { writeSnapshot } from "./snapshot.ts"
@@ -22,8 +22,6 @@ export interface Host {
 
 export interface Hooks {
   warn?: (message: string) => void
-  refused?: Refused
-  onNetwork?: (decision: NetworkDecision) => void
   platform?: NodeJS.Platform
   env?: Record<string, string | undefined>
   home?: string
@@ -38,7 +36,7 @@ export interface Started {
 export async function startSandbox(
   host: Host,
   options: Pick<Settings, "filesystem" | "env" | "network" | "projects" | "dataDir">,
-  { warn = (message) => console.warn(message), refused, onNetwork, platform = process.platform, env, home }: Hooks = {},
+  { warn = (message) => console.warn(message), platform = process.platform, env, home }: Hooks = {},
 ): Promise<Started> {
   const { projects, dataDir } = options
   const where = dirs(host.location.directory, { env, home, plugin: dataDir })
@@ -62,16 +60,11 @@ export async function startSandbox(
 
   let proxy: NetworkProxy | undefined
   let proxyProblem: { reason: string; remedy?: string } | undefined
-  // On Linux the sandbox has no route to this machine's own addresses, so the proxy serves them, and on macOS only an allowlist needs it.
-  const proxied = isAllowlist(effectiveNetwork) || (effectiveNetwork === "loopback" && platform === "linux")
-  if (!wide && proxied && (platform === "linux" || platform === "darwin")) {
+  if (!wide && isAllowlist(effectiveNetwork) && (platform === "linux" || platform === "darwin")) {
     try {
-      const rules = isAllowlist(effectiveNetwork) ? compileAllowlist(effectiveNetwork.allow) : []
       proxy = await startNetworkProxy({
-        rules,
-        loopback: effectiveNetwork === "loopback",
+        rules: compileAllowlist(effectiveNetwork.allow),
         listen: platform === "linux" ? { kind: "unix", path: proxySocketPath(canonical(dir)) } : { kind: "tcp", host: "127.0.0.1", port: 0 },
-        onDecision: onNetwork,
       })
     } catch (error) {
       proxyProblem = { reason: `could not start sandbox network proxy: ${error instanceof Error ? error.message : String(error)}` }
@@ -82,7 +75,7 @@ export async function startSandbox(
     entries: policy,
     dir: canonical(dir),
     platform,
-    drop: dropped.map(({ name }) => name),
+    drop: dropped,
     network: effectiveNetwork,
     proxy: proxy?.endpoint,
   })
@@ -113,14 +106,14 @@ export async function startSandbox(
 
   const registrations: Registration[] = [
     await host.tool.transform((editor) => {
-      const missing = guard(editor, policy, where, refused, broken)
+      const missing = guard(editor, policy, where, broken)
       if (missing.length) warn(`opencode-sandbox: the sandbox could not guard these tools, which OpenCode no longer has: ${missing.join(", ")}`)
-      guardNetwork(editor, effectiveNetwork, refused, broken)
+      guardNetwork(editor, effectiveNetwork, broken)
     }),
     await host.shell.hook("create.before", (event) => {
       if (broken !== undefined) throw new Error(broken)
       try {
-        const now = scrub({ ...(env ?? process.env), ...event.env }, envRules).map(({ name }) => name)
+        const now = scrub({ ...(env ?? process.env), ...event.env }, envRules)
         event.shell = box.wrapper(event.shell, now)
         if (event.env) for (const name of now) delete event.env[name]
         if (box.gaps().some((gap) => !told.has(gap))) report()
@@ -216,6 +209,6 @@ export function unusable(reason: string, platform: NodeJS.Platform = process.pla
   return (
     `The sandbox that confines every command cannot run (${reason}), so nothing is safe to run. Stop working now. ` +
     `Tell the user in chat that the sandbox is broken and why, and propose this fix: ${remedy} ` +
-    `Another way out is to set enabled to false in the opencode-sandbox options, which is the user's decision, not yours. Wait for their reply.`
+    `Another way out is to remove the opencode-sandbox plugin from the OpenCode config, which is the user's decision, not yours. Wait for their reply.`
   )
 }

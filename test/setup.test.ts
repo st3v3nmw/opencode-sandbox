@@ -2,10 +2,10 @@ import { describe, expect, test } from "bun:test"
 import { mkdtempSync, readFileSync, realpathSync, mkdirSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
-import { binDirs, gitFiles, startSandbox, gitDirs, unusable } from "../../src/sandbox/setup.ts"
-import { createSandbox } from "../../src/sandbox/wrapper.ts"
-import { GUARDED } from "../../src/sandbox/guard.ts"
-import { readSnapshots } from "../../src/sandbox/snapshot.ts"
+import { binDirs, gitFiles, startSandbox, gitDirs, unusable } from "../src/setup.ts"
+import { createSandbox } from "../src/wrapper.ts"
+import { GUARDED } from "../src/guard.ts"
+import { readSnapshots } from "../src/snapshot.ts"
 
 const settings = (extra: Partial<Parameters<typeof startSandbox>[1]> = {}, dir = dataDir()) => ({ filesystem: {}, env: [], network: "allow" as const, projects: {}, dataDir: dir, ...extra })
 
@@ -67,7 +67,7 @@ describe("when the sandbox cannot start", () => {
 
   test("every shell command is refused, with a message that tells the agent to stop, say why to the user and propose a fix", async () => {
     const { hooks } = await broken()
-    expect(() => hooks[0]!({ shell: "/bin/zsh" })).toThrow(/Stop working now.*propose this fix.*enabled to false/s)
+    expect(() => hooks[0]!({ shell: "/bin/zsh" })).toThrow(/Stop working now.*propose this fix.*remove the opencode-sandbox plugin/s)
   })
 
   test("every file tool call is refused the same way, even for a path nobody protected", async () => {
@@ -113,41 +113,41 @@ describe("when it starts", () => {
 })
 
 describe("the environment commands get", () => {
-  test("names of what is dropped, with why, go to the snapshot and out of each command's env, and no value is written anywhere", async () => {
+  test("names of what is dropped go to the snapshot and out of each command's env, and no value is written anywhere", async () => {
     const dir = dataDir()
     const { ctx } = host()
     const env = { PATH: "/usr/bin:/bin", MY_TOKEN: "hunter2-value", FOO_ID: "1", PLAIN: "sk-abcdefghijklmnopqrstuv" }
-    await startSandbox(ctx, settings({ env: ["FOO_*"] }, dir), { warn: () => {}, platform: "win32", env })
-    expect(readSnapshots(dir)[0]!.env).toEqual([{ name: "FOO_ID", why: "config" }, { name: "MY_TOKEN", why: "name" }, { name: "PLAIN", why: "value" }])
+    await startSandbox(ctx, settings({ env: ["FOO_*", "MY_TOKEN", "PLAIN"] }, dir), { warn: () => {}, platform: "win32", env })
+    expect(readSnapshots(dir)[0]!.env).toEqual(["FOO_ID", "MY_TOKEN", "PLAIN"])
     expect(JSON.stringify(readSnapshots(dir))).not.toContain("hunter2")
   })
 
   test.skipIf(!works)("the hook removes them from the env OpenCode hands it, and the wrapper unsets them", async () => {
     const dir = dataDir()
     const { ctx, hooks } = host()
-    await startSandbox(ctx, settings({}, dir), { warn: () => {}, env: { PATH: process.env.PATH, MY_TOKEN: "x" } })
+    await startSandbox(ctx, settings({ env: ["*_TOKEN", "*_SECRET"] }, dir), { warn: () => {}, env: { PATH: process.env.PATH, MY_TOKEN: "x" } })
     const event = { shell: "/bin/sh", env: { KEEP: "1", OTHER_SECRET: "2" } as Record<string, string | undefined> }
     hooks[0]!(event)
     expect(event.env).toEqual({ KEEP: "1" })
     expect(readFileSync(event.shell, "utf8")).toContain("-u 'MY_TOKEN'")
   })
 
-  test.skipIf(!works)("a credential that appears after the sandbox started is unset by the wrapper too", async () => {
+  test.skipIf(!works)("a variable that appears after the sandbox started is unset by the wrapper too", async () => {
     const dir = dataDir()
     const { ctx, hooks } = host()
-    await startSandbox(ctx, settings({}, dir), { warn: () => {}, env: { PATH: process.env.PATH } })
+    await startSandbox(ctx, settings({ env: ["*_TOKEN"] }, dir), { warn: () => {}, env: { PATH: process.env.PATH } })
     const event = { shell: "/bin/sh", env: { LATE_TOKEN: "x" } as Record<string, string | undefined> }
     hooks[0]!(event)
     expect(readFileSync(event.shell, "utf8")).toContain("-u 'LATE_TOKEN'")
   })
 
-  test("the project's own entries keep or drop variables on top of the sandbox's", async () => {
+  test("the project's own entries drop variables on top of the global ones", async () => {
     const dir = dataDir()
     const { ctx } = host()
-    const env = { PATH: "/usr/bin", PROJECT_TOKEN: "a", OTHER_TOKEN: "b", CUSTOM_ID: "c" }
-    const projects = { "/work": { filesystem: {}, env: ["!PROJECT_TOKEN", "CUSTOM_*"] }, "/elsewhere": { filesystem: {}, env: ["!OTHER_TOKEN"] } }
-    await startSandbox(ctx, settings({ projects }, dir), { warn: () => {}, platform: "win32", env })
-    expect(readSnapshots(dir)[0]!.env).toEqual([{ name: "CUSTOM_ID", why: "config" }, { name: "OTHER_TOKEN", why: "name" }])
+    const env = { PATH: "/usr/bin", PROJECT_TOKEN: "a", OTHER_TOKEN: "b", CUSTOM_ID: "c", GLOBAL_ID: "d" }
+    const projects = { "/work": { filesystem: {}, env: ["PROJECT_TOKEN", "CUSTOM_*"] }, "/elsewhere": { filesystem: {}, env: ["OTHER_TOKEN"] } }
+    await startSandbox(ctx, settings({ env: ["GLOBAL_*"], projects }, dir), { warn: () => {}, platform: "win32", env })
+    expect(readSnapshots(dir)[0]!.env).toEqual(["CUSTOM_ID", "GLOBAL_ID", "PROJECT_TOKEN"])
   })
 })
 
@@ -201,7 +201,7 @@ describe("the policy it starts with", () => {
     }
     await startSandbox(ctx, settings({ filesystem: { "/docs": "read-only" } }), { warn: () => {} })
     expect(await edited.read.execute({ path: "/docs/a.md" }, {})).toBe("ran")
-    await expect(edited.write.execute({ path: "/docs/a.md" }, {})).rejects.toThrow("is protected")
+    await expect(edited.write.execute({ path: "/docs/a.md" }, {})).rejects.toThrow("is blocked by the sandbox policy")
   })
 })
 
@@ -291,22 +291,10 @@ describe("gitDirs", () => {
 })
 
 describe("unusable", () => {
-  test("tells the agent to stop, to tell the user what is wrong and to propose a fix, and says the user may turn the sandbox off", () => {
-    const message = unusable("boom", "linux")
-    expect(message).toContain("cannot run (boom)")
-    expect(message).toContain("Stop working now")
-    expect(message).toContain("propose this fix")
-    expect(message).toContain("set enabled to false")
-    expect(message).toContain("the user's decision, not yours")
-  })
-
-  test("suggests the fix its cause calls for: install bubblewrap, allow user namespaces, or leave the sandbox OpenCode is already in", () => {
+  test("suggests the fix its cause calls for, and elsewhere says where the sandbox runs", () => {
     expect(unusable("exec: bwrap: not found", "linux")).toContain("sudo apt install bubblewrap")
     expect(unusable("bwrap: No permissions to create new namespace", "linux")).toContain("apparmor_restrict_unprivileged_userns")
     expect(unusable("sandbox-exec: sandbox_apply: Operation not permitted", "darwin")).toContain("Start OpenCode outside it")
-  })
-
-  test("elsewhere it says where the sandbox runs, and an unknown Linux error says how to see more", () => {
     expect(unusable("x", "win32")).toContain("macOS and Linux only")
     expect(unusable("odd", "linux")).toContain("bwrap --dev-bind / / true")
   })

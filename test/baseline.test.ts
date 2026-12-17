@@ -3,10 +3,11 @@ import { spawnSync } from "node:child_process"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { gitDirs } from "../../src/sandbox/setup.ts"
-import { defaults, effective, resolve } from "../../src/sandbox/policy.ts"
-import { dirs } from "../../src/sandbox/paths.ts"
-import { createSandbox } from "../../src/sandbox/wrapper.ts"
+import { gitDirs } from "../src/setup.ts"
+import { defaults, effective, resolve } from "../src/policy.ts"
+import { dirs } from "../src/paths.ts"
+import type { Network } from "../src/network.ts"
+import { createSandbox } from "../src/wrapper.ts"
 
 const git = (cwd: string, ...args: string[]) =>
   spawnSync("git", ["-c", "commit.gpgsign=false", "-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { cwd, encoding: "utf8" })
@@ -39,12 +40,12 @@ describe.skipIf(process.platform !== "darwin")("on macOS, with the default polic
     expect(result.stdout.trim()).toBe("[][fine]")
   })
 
-  test("deny keeps a command off the network, even this machine's, and loopback leaves only this machine's", async () => {
+  test("deny keeps a command off the network, even this machine's, and an allowlist of @loopback leaves only this machine's", async () => {
     const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("served") })
     try {
       const where = dirs(main, { env: {}, home: join(root, "home"), temp: join(root, "scratch"), plugin: dataDir })
       const entries = effective(resolve({ defaults: defaults({ git: gitDirs(main) }) }, where))
-      const reach = async (network: "allow" | "deny" | "loopback", url: string) => {
+      const reach = async (network: Network, url: string) => {
         const box = createSandbox({ entries, dir: join(dataDir, "sandbox"), network })
         const child = Bun.spawn([box.wrapper("/bin/zsh"), "-c", `/usr/bin/curl -s -m 3 ${url}`], { cwd: main, stdout: "pipe", stderr: "ignore" })
         const [out] = await Promise.all([new Response(child.stdout).text(), child.exited])
@@ -53,8 +54,8 @@ describe.skipIf(process.platform !== "darwin")("on macOS, with the default polic
       const local = `http://127.0.0.1:${server.port}/`
       expect(await reach("allow", local)).toBe("served")
       expect(await reach("deny", local)).toBe("")
-      expect(await reach("loopback", local)).toBe("served")
-      expect(await reach("loopback", "http://example.com/")).toBe("")
+      expect(await reach({ allow: ["@loopback"] }, local)).toBe("served")
+      expect(await reach({ allow: ["@loopback"] }, "http://example.com/")).toBe("")
     } finally {
       server.stop(true)
     }

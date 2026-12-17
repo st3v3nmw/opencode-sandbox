@@ -58,19 +58,8 @@ const readOnly = (paths: readonly string[]): [string, Level][] => paths.map((pat
 export const defaults = ({ git = [], platform = process.platform, bin = [], gitFiles = [] }: Surroundings = {}): Files => ({
   "/": "deny",
   ...Object.fromEntries(readOnly(platform === "darwin" ? SYSTEM.darwin : SYSTEM.other)),
-  // Your credentials live here. What tools need is opened below.
+  // Your credentials live here. Open what a tool needs in `filesystem`.
   "${home}": "deny",
-  "${home}/.rustup": "read-only",
-  "${home}/.cargo/bin": "read-only",
-  "${home}/.cargo/registry": "read-write",
-  "${home}/.cargo/git": "read-write",
-  "${home}/.cargo/config.toml": "read-only",
-  "${home}/.cargo/.package-cache": "read-write",
-  "${home}/.cargo/.package-cache-mutate": "read-write",
-  "${home}/.cargo/.global-cache": "read-write",
-  "${home}/.nvm": "read-only",
-  "${data}/uv": "read-only",
-  "${home}/go/pkg": "read-write",
   "${home}/.ssh/config": "read-only",
   "${home}/.gitconfig": "read-only",
   "${config}/git": "read-only",

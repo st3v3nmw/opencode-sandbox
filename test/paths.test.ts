@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { PatternError, escape, expand, matches, seatbeltPattern, size, split, unescape, wild, type Glob, dirs, expandKey, expandPath, plainPath, unknownVariables } from "../../src/sandbox/paths.ts"
+import { PatternError, escape, expand, matches, seatbeltPattern, size, split, unescape, wild, type Glob, dirs, expandKey, expandPath, plainPath, unknownVariables } from "../src/paths.ts"
 
 const glob = (text: string, insensitive = false): Glob => ({ ...split(text), insensitive })
 

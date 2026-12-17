@@ -3,10 +3,10 @@ import { spawnSync } from "node:child_process"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { dirs } from "../../src/sandbox/paths.ts"
-import { defaults, effective, resolve, type Files } from "../../src/sandbox/policy.ts"
-import { gitDirs } from "../../src/sandbox/setup.ts"
-import { createSandbox, type Network } from "../../src/sandbox/wrapper.ts"
+import { dirs } from "../src/paths.ts"
+import { defaults, effective, resolve, type Files } from "../src/policy.ts"
+import { gitDirs } from "../src/setup.ts"
+import { createSandbox, type Network } from "../src/wrapper.ts"
 
 const works = process.platform === "linux" && spawnSync("bwrap", ["--ro-bind", "/", "/", "true"]).status === 0
 

@@ -1,6 +1,5 @@
 import { statSync } from "node:fs"
-import { isIP } from "node:net"
-import { defaultLookup, isPrivateIP, normalizeHost, resolvePublicHost, type HostLookup, type Network } from "./network.ts"
+import { admit, compileAllowlist, defaultLookup, isAllowlist, normalizeHost, type HostLookup, type Network } from "./network.ts"
 import { PatternError, expand, type Glob, plainPath, type Dirs } from "./paths.ts"
 import { canonical, holdsDenied, levelOf, type Entry } from "./policy.ts"
 
@@ -116,10 +115,9 @@ export function find(tool: string, input: unknown, entries: readonly Entry[], wh
   if (tool === "grep" && !named && reaches(tool, where.project, entries, where)) return where.project
 }
 
-export type Refused = (tool: string, hit: string, sessionID: string) => void
 
 /** Fails a call that reaches a forbidden path before OpenCode checks permissions. With `broken`, every call fails with that message. Returns the tools that were missing. */
-export function guard(editor: Editor, entries: readonly Entry[], where: Dirs, refused?: Refused, broken?: string): string[] {
+export function guard(editor: Editor, entries: readonly Entry[], where: Dirs, broken?: string): string[] {
   const missing: string[] = []
   for (const id of GUARDED) {
     if (!editor.get(id)) {
@@ -132,12 +130,11 @@ export function guard(editor: Editor, entries: readonly Entry[], where: Dirs, re
         if (broken !== undefined) throw new Error(broken)
         const hit = find(id, input, entries, where)
         if (hit !== undefined) {
-          refused?.(id, hit, String(context?.sessionID ?? ""))
           const shown = hit.length > 200 ? hit.slice(0, 200) + "…" : hit
           if (id === "grep" && levelOf(canonical(plainPath(hit, where)), entries) !== "deny") {
-            throw new Error(`${shown} holds protected files, which this tool would read. Search it with the shell instead, for example with rg, which skips what it may not read. Do not use the shell to read the protected files themselves.`)
+            throw new Error(`${shown} holds files the sandbox policy protects, so this tool will not search it. Search it with the shell, which skips what it may not read.`)
           }
-          throw new Error(`${shown} is protected. Do not reach it another way. If it is essential, stop and tell the user what you need and why.`)
+          throw new Error(`${shown} is blocked by the sandbox policy. Do not reach it another way. If you need it, stop and tell the user.`)
         }
         return run(input, context)
       }
@@ -155,7 +152,7 @@ export interface FetchGuardOptions {
 
 const MAX_REDIRECT_HOPS = 5
 
-async function validateSingleUrl(raw: string, lookup: HostLookup): Promise<{ ok: true; url: URL } | { ok: false; reason: string }> {
+async function validateSingleUrl(raw: string, network: Network, lookup: HostLookup): Promise<{ ok: true; url: URL } | { ok: false; reason: string }> {
   let url: URL
   try {
     url = new URL(raw)
@@ -167,26 +164,25 @@ async function validateSingleUrl(raw: string, lookup: HostLookup): Promise<{ ok:
   }
   const host = normalizeHost(url.hostname)
   if (!host) return { ok: false, reason: `URL "${raw}" has no host` }
-  if (isIP(host) !== 0) {
-    if (isPrivateIP(host)) return { ok: false, reason: `${host} is a private address` }
-    return { ok: true, url }
-  }
-  const resolved = await resolvePublicHost(host, lookup)
-  if (!resolved.ok && resolved.kind === "private") return { ok: false, reason: resolved.reason }
+  if (!isAllowlist(network)) return { ok: false, reason: "network access is denied" }
+  const port = url.port ? Number(url.port) : url.protocol === "https:" ? 443 : 80
+  const admitted = await admit(host, port, { rules: compileAllowlist(network.allow), lookup })
+  if (!admitted.ok) return { ok: false, reason: admitted.kind === "unlisted" ? `${host}:${port} is not on the allowlist` : admitted.reason }
   return { ok: true, url }
 }
 
 /**
- * Checks a `webfetch` URL, following `3xx` redirects on `HEAD` so an open redirect cannot lead to somewhere the first URL could not.
- * The tool runs in OpenCode, outside the sandbox, so it could otherwise reach this machine's own services and the network around it:
- * a URL may not be, or resolve to, a loopback, private, link-local or cloud-metadata address. Which sites may be fetched is up to OpenCode's permission rules.
+ * Checks a `webfetch` URL against the network policy, following `3xx` redirects on `HEAD` so an open redirect cannot lead to somewhere the first URL could not.
+ * The tool runs in OpenCode, outside the sandbox, so it is held to the same allowlist as a shell command: a host must be listed, and may not resolve into a group
+ * (`@loopback`, `@private`, `@link-local`) that the list does not open. An open network lets every URL through, and a denied one lets none.
  */
-export async function checkWebfetchUrl(raw: string, { lookup = defaultLookup, probeFetch }: FetchGuardOptions = {}): Promise<string | undefined> {
+export async function checkWebfetchUrl(raw: string, network: Network, { lookup = defaultLookup, probeFetch }: FetchGuardOptions = {}): Promise<string | undefined> {
+  if (network === "allow") return undefined
   let current = raw
   const doFetch: FetchLike = probeFetch ?? ((url, init) => fetch(url, init))
 
   for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop++) {
-    const check = await validateSingleUrl(current, lookup)
+    const check = await validateSingleUrl(current, network, lookup)
     if (!check.ok) return check.reason
     if (hop === MAX_REDIRECT_HOPS) return undefined
     try {
@@ -209,42 +205,34 @@ export async function checkWebfetchUrl(raw: string, { lookup = defaultLookup, pr
 }
 
 /**
- * Guards OpenCode's in-process network tools. `webfetch` always refuses private addresses. `execute`, which runs JavaScript with the host's `fetch`, is disabled
- * unless the network is open. `websearch` is left to OpenCode's permission rules.
+ * Guards OpenCode's in-process network tools, which follow the network policy. `webfetch` may reach what the allowlist lists, `websearch` and `execute` (JavaScript
+ * with the host's `fetch`) run only while the network is open, and an open network restricts none of them. OpenCode's permission rules apply as well.
  */
-export function guardNetwork(editor: Editor, network: Network, refused?: Refused, broken?: string, options?: FetchGuardOptions): void {
+export function guardNetwork(editor: Editor, network: Network, broken?: string, options?: FetchGuardOptions): void {
   if (editor.get("webfetch")) {
     editor.update("webfetch", (tool) => {
       const run = tool.execute
       tool.execute = async (input, context) => {
         if (broken !== undefined) throw new Error(broken)
         const raw = typeof input === "object" && input !== null && typeof (input as { url?: unknown }).url === "string" ? (input as { url: string }).url : ""
-        const reason = await checkWebfetchUrl(raw, options)
+        const reason = await checkWebfetchUrl(raw, network, options)
         if (reason !== undefined) {
-          refused?.("webfetch", raw || "(empty)", String(context?.sessionID ?? ""))
-          throw new Error(`webfetch blocked (${reason}). Do not reach this URL another way. If it is essential, stop and tell the user what you need and why.`)
+          throw new Error(`webfetch blocked by the sandbox policy (${reason}). Do not reach this URL another way. If you need it, stop and tell the user.`)
         }
         return run(input, context)
       }
     })
   }
 
-  if (broken !== undefined && editor.get("websearch")) {
-    editor.update("websearch", (tool) => {
-      tool.execute = async () => {
-        throw new Error(broken)
-      }
-    })
-  }
-
-  if ((network !== "allow" || broken !== undefined) && editor.get("execute")) {
-    editor.update("execute", (tool) => {
-      const run = tool.execute
-      tool.execute = async (input, context) => {
-        if (broken !== undefined) throw new Error(broken)
-        refused?.("execute", "network", String(context?.sessionID ?? ""))
-        throw new Error("execute is disabled while the sandbox restricts network access because it runs JavaScript with host fetch. Use dedicated tools instead, or stop and tell the user what you need and why.")
-      }
-    })
+  for (const [id, what] of [["websearch", "websearch"], ["execute", "execute"]] as const) {
+    if ((network !== "allow" || broken !== undefined) && editor.get(id)) {
+      editor.update(id, (tool) => {
+        const run = tool.execute
+        tool.execute = async (input, context) => {
+          if (broken !== undefined) throw new Error(broken)
+          throw new Error(`${what} is disabled by the sandbox policy while network access is restricted. Use other tools, or stop and tell the user.`)
+        }
+      })
+    }
   }
 }

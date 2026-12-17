@@ -1,8 +1,7 @@
 import { createHash } from "node:crypto"
-import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
-import type { Dropped } from "./env.ts"
 import { formatNetwork, type Network } from "./network.ts"
 import type { Entry } from "./policy.ts"
 
@@ -14,7 +13,7 @@ export interface Snapshot {
   problem?: string
   gaps?: string[]
   /** The variables commands do not get. Names only. */
-  env?: Dropped[]
+  env?: string[]
   /** Set unless the network is open. */
   network?: Network
   entries: Entry[]
@@ -27,12 +26,6 @@ export function writeSnapshot(dataDir: string, snapshot: Snapshot): void {
   try {
     mkdirSync(dir(dataDir), { recursive: true, mode: 0o700 })
     writeFileSync(file(dataDir, snapshot.project), JSON.stringify(snapshot, null, 2) + "\n", { mode: 0o600 })
-  } catch {}
-}
-
-export function removeSnapshot(dataDir: string, project: string): void {
-  try {
-    rmSync(file(dataDir, project), { force: true })
   } catch {}
 }
 
@@ -68,7 +61,7 @@ export function formatPolicy(snapshots: readonly Snapshot[], home = homedir()): 
       const rows = entries.length
         ? [`  ${"PATH".padEnd(width)}  ${"LEVEL".padEnd(10)}  SOURCE`, ...entries.map((entry) => `  ${shorten(entry.path, home).padEnd(width)}  ${entry.level.padEnd(10)}  ${entry.from}`)]
         : ["  no paths"]
-      const envLines = env.length ? [`  env dropped (${env.length}):`, ...env.map(({ name, why }) => `    ${name} (${why})`)] : []
+      const envLines = env.length ? [`  env dropped (${env.length}):`, ...env.map((name) => `    ${name}`)] : []
       return [
         `${shorten(project, home)}: sandbox ${state}${updated}`,
         ...rows,

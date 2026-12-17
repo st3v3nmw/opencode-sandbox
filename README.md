@@ -8,7 +8,7 @@ When a tool call matches an `ask` rule, OpenCode pauses and waits for you. Setti
 
 Requires OpenCode 2.x (`@opencode/plugin >=2.3.0 <3`) and Bun 1.2+. On Linux, install `bubblewrap`.
 
-1. **Add the plugin** to your OpenCode config (for example `~/.config/opencode/opencode.jsonc`). OpenCode fetches it from npm on the next start:
+1. **Add the plugin** to your OpenCode config (for example `~/.config/opencode/opencode.jsonc`). OpenCode fetches it from npm on the next start. Every option is optional:
 
 ```jsonc
 {
@@ -16,10 +16,7 @@ Requires OpenCode 2.x (`@opencode/plugin >=2.3.0 <3`) and Bun 1.2+. On Linux, in
     {
       "package": "@st3v3nmw/opencode-sandbox",
       "options": {
-        "enabled": true,
-        "network": { "allow": ["proxy.golang.org", "sum.golang.org"] },
-        "filesystem": { "${project}/.env": "read-write" },
-        "env": ["AWS_*", "!SSH_AUTH_SOCK"]
+        "network": { "allow": ["proxy.golang.org", "sum.golang.org"] }
       }
     }
   ]
@@ -39,54 +36,19 @@ Requires OpenCode 2.x (`@opencode/plugin >=2.3.0 <3`) and Bun 1.2+. On Linux, in
 
 Shell prefix rules give the agent a clear error but are not a barrier, since a command can be written another way. The sandbox is what holds.
 
-## What the sandbox does
+## What it does
 
-- Shell commands run inside `sandbox-exec` on macOS or `bubblewrap` on Linux, and OpenCode's file tools (`read`, `glob`, `grep`, `write`, `edit`, `patch`) enforce the same filesystem policy.
-- Everything is denied by default except system libraries and tools, your project directory, scratch and cache directories, and your repository's `.git` directories (with git hooks and config kept read-only). Your home directory, `.env` files (except `.env.example`, `.env.sample`, `.env.template`, `.env.test`), and OpenCode's data directory are denied, and project OpenCode configs are read-only.
-- Credential-like environment variables, key-shaped values, and `SSH_AUTH_SOCK` are scrubbed before commands run. `env` adds names, or keeps one with `!NAME`.
-- `network` is `allow`, `deny`, `loopback`, or a host allowlist enforced by a filtering HTTP/CONNECT and SOCKS5 proxy that also blocks private addresses and DNS rebinding.
-- `webfetch` runs inside OpenCode, outside the sandbox, so the plugin screens its URLs and redirects for loopback, private and cloud-metadata addresses. Which sites it may fetch is up to your permission rules, and so is `websearch`.
-- If the sandbox cannot start (missing `bubblewrap`, restricted Linux user namespaces, or OpenCode started in `$HOME`), it fails closed: shell commands and guarded file tools are refused with a diagnostic and a suggested fix.
+- **Filesystem:** everything is denied except system paths, your project, scratch and cache directories, `$PATH` directories and git settings. Your home directory is closed, and so are `.env` files in the project. OpenCode's own configuration is read-only.
+- **Environment:** commands inherit your environment, except the variables `env` names.
+- **Network:** `allow`, `deny`, or a host allowlist enforced by a filtering proxy. An allowlist can open this machine's own addresses and the private ranges with the groups `@loopback` and `@private`.
+- **`webfetch`, `websearch`:** they follow the network policy. An open network lets them through, an allowlist holds `webfetch` to its entries and refuses `websearch`, and `deny` refuses both.
+- **Failure:** if the sandbox cannot start, shell commands and guarded file tools are refused, not run unconfined.
 
-See [Sandbox](docs/sandbox.md) for the default path list, precedence rules, Linux and macOS differences, loopback on Linux, and the `grep` and `.env` behavior.
-
-## Audit log and CLI
-
-What the sandbox refuses, and every connection through its proxy, goes to a local monthly JSONL log under `~/.local/state/opencode-sandbox`. Install the CLI with `bun add -g @st3v3nmw/opencode-sandbox`, or run it with `bunx @st3v3nmw/opencode-sandbox`.
-
-```
-$ opencode-sandbox stats --since 30d --top
-ACTION       REQUESTS      ALLOWED       DENIED
-network             5        80.0%        20.0%
-read                1         0.0%       100.0%
-TOTAL               6    66.7% (4)    33.3% (2)
-
-MONTH     REQUESTS       DENIED
-Dec 2026         6    33.3% (2)
-
-top refusals:
-     1  network evil.example.com:443
-     1  read /work/api/.env
-```
-
-`opencode-sandbox policy` prints the effective sandbox policy, network mode, and dropped environment variables for each project. See [CLI and audit log](docs/cli-and-audit.md).
-
-## Options summary
-
-| Option | Default | Description |
-| --- | --- | --- |
-| `enabled` | `false` | Turns the sandbox on |
-| `filesystem` | `{}` | A level (`deny`, `read-only`, `read-write`) for each path or pattern, added to the defaults |
-| `env` | `[]` | Variable names or patterns commands do not inherit, and `!NAME` to keep one |
-| `network` | `"allow"` | `"allow"`, `"deny"`, `"loopback"`, or `{ "allow": ["host", "*.domain"] }` |
-| `projects` | `{}` | Per-directory `filesystem`, `env` and `network` overrides |
-| `auditLog.enabled` | `true` | Write the audit log |
-| `dataDir` | `~/.local/state/opencode-sandbox` | Audit log, policy snapshots, and sandbox wrapper scripts |
-
-Unknown option keys are rejected at startup so typos never fail open.
+The plugin holds no opinion about your credentials or your toolchains. It scrubs no environment variables and opens no language caches until you say so. [Recommended configuration](docs/recommended.md) has the lists to start from.
 
 ## Documentation
 
-- [Configuration](docs/configuration.md): the option reference, path variables, permission rule ordering, and moving from earlier versions.
-- [Sandbox](docs/sandbox.md): default filesystem policy, precedence rules, environment scrubbing, network modes, SSRF screening, the file-tool guard, Linux and macOS details, and troubleshooting.
-- [CLI and audit log](docs/cli-and-audit.md): `stats`, `policy`, the audit log schema, and sanitization.
+- [Configuration](docs/configuration.md): the option reference, path variables, and moving from earlier versions.
+- [Sandbox](docs/sandbox.md): the default filesystem policy, precedence, environment, network modes, the file-tool guard, platform details, and troubleshooting.
+- [Recommended configuration](docs/recommended.md): environment variables to drop, and paths for Go, Rust, Node and Python.
+- [CLI](docs/cli.md): the `policy` command, and installing the CLI.

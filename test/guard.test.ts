@@ -2,9 +2,9 @@ import { describe, expect, test } from "bun:test"
 import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { GUARDED, READS, WRITES, find, guard } from "../../src/sandbox/guard.ts"
-import { defaults, effective, resolve, type Entry } from "../../src/sandbox/policy.ts"
-import { dirs } from "../../src/sandbox/paths.ts"
+import { GUARDED, READS, WRITES, find, guard } from "../src/guard.ts"
+import { defaults, effective, resolve, type Entry } from "../src/policy.ts"
+import { dirs } from "../src/paths.ts"
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), "sandbox-guard-")))
 const secret = join(root, "keys", "auth.json")
@@ -52,9 +52,9 @@ describe("find", () => {
     const calls: unknown[] = []
     const tools: Record<string, { execute: (input: any, context: any) => Promise<unknown> }> = { grep: { execute: async (input) => void calls.push(input) } }
     guard({ get: (id) => tools[id], update: (id, update) => update(tools[id]!) }, entries, where)
-    await expect(tools.grep!.execute({ pattern: "x", path: join(root, "keys") }, {})).rejects.toThrow("holds protected files")
+    await expect(tools.grep!.execute({ pattern: "x", path: join(root, "keys") }, {})).rejects.toThrow("holds files the sandbox policy protects")
     await expect(tools.grep!.execute({ pattern: "x", path: join(root, "keys") }, {})).rejects.toThrow("Search it with the shell")
-    await expect(tools.grep!.execute({ pattern: "x", path: secret }, {})).rejects.toThrow("is protected")
+    await expect(tools.grep!.execute({ pattern: "x", path: secret }, {})).rejects.toThrow("is blocked by the sandbox policy")
     expect(calls).toEqual([])
   })
 
@@ -157,25 +157,12 @@ describe("guard", () => {
   test("wraps each file tool: a path out of reach fails with a message and never runs, anything else runs as before", async () => {
     const fake = editor([...GUARDED, "shell"])
     expect(guard(fake, entries, where)).toEqual([])
-    await expect(fake.tools.get("read")!.execute({ path: secret }, {})).rejects.toThrow(`${secret} is protected. Do not reach it another way.`)
-    await expect(fake.tools.get("write")!.execute({ path: join(docs, "a.md") }, {})).rejects.toThrow("is protected")
+    await expect(fake.tools.get("read")!.execute({ path: secret }, {})).rejects.toThrow(`${secret} is blocked by the sandbox policy. Do not reach it another way.`)
+    await expect(fake.tools.get("write")!.execute({ path: join(docs, "a.md") }, {})).rejects.toThrow("is blocked by the sandbox policy")
     expect(fake.runs).toEqual([])
     expect(await fake.tools.get("read")!.execute({ path: join(docs, "a.md") }, {})).toBe("ran read")
     expect(await fake.tools.get("write")!.execute({ path: "a.ts" }, {})).toBe("ran write")
     expect(fake.runs).toEqual([["read", { path: join(docs, "a.md") }], ["write", { path: "a.ts" }]])
-  })
-
-  test("tells whoever asked which tool, what path and which session, for each refusal and no other call", async () => {
-    const fake = editor(GUARDED)
-    const refused: unknown[] = []
-    guard(fake, entries, where, (tool, hit, sessionID) => refused.push([tool, hit, sessionID]))
-    await fake.tools.get("read")!.execute({ path: "a.ts" }, { sessionID: "s1" })
-    await expect(fake.tools.get("grep")!.execute({ pattern: "x", path: join(root, "keys") }, { sessionID: "s2" })).rejects.toThrow()
-    await expect(fake.tools.get("read")!.execute({ path: secret }, undefined)).rejects.toThrow()
-    expect(refused).toEqual([
-      ["grep", join(root, "keys"), "s2"],
-      ["read", secret, ""],
-    ])
   })
 
   test("names the tools that are missing", () => {

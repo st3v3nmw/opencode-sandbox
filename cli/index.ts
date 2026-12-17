@@ -3,7 +3,6 @@ import { readFileSync } from "node:fs"
 
 const USAGE = `usage: opencode-sandbox <command> [options]
 
-  stats     summarize what the sandbox allowed and refused
   policy    show what the sandbox protects, per project
 
 Options:
@@ -13,7 +12,6 @@ Options:
 Run a command with --help for its options.`
 
 const commands: Record<string, () => Promise<unknown>> = {
-  stats: () => import("./stats.ts"),
   policy: () => import("./policy.ts"),
 }
 

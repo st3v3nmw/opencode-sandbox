@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { parseArgs, wantsHelp } from "../../cli/args.ts"
+import { parseArgs, wantsHelp } from "../cli/args.ts"
 
 const spec = { flags: ["--json"], values: ["--since", "--limit"], many: ["--config"] }
 

@@ -3,10 +3,10 @@ import { spawnSync } from "node:child_process"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { find } from "../../src/sandbox/guard.ts"
-import { canonical, defaults, effective, levelOf, resolve, type Files } from "../../src/sandbox/policy.ts"
-import { dirs } from "../../src/sandbox/paths.ts"
-import { createSandbox } from "../../src/sandbox/wrapper.ts"
+import { find } from "../src/guard.ts"
+import { canonical, defaults, effective, levelOf, resolve, type Files } from "../src/policy.ts"
+import { dirs } from "../src/paths.ts"
+import { createSandbox } from "../src/wrapper.ts"
 
 describe.skipIf(process.platform !== "darwin")("on macOS, a pattern in the policy", () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "sandbox-patterns-")))

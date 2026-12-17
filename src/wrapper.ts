@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process"
 import { createHash, randomBytes } from "node:crypto"
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
-import { hasSshRule, isAllowlist, NETWORKS, PROXY_BRIDGE_SCRIPT, type Network, type ProxyEndpoint } from "./network.ts"
+import { compileAllowlist, hasGroup, hasSshRule, isAllowlist, NETWORKS, PROXY_BRIDGE_SCRIPT, type Network, type ProxyEndpoint } from "./network.ts"
 import { PatternError, expand, seatbeltPattern, type Walk } from "./paths.ts"
 import { canonical, levelOf, within, type Entry } from "./policy.ts"
 
@@ -27,11 +27,15 @@ function ancestors(entries: readonly Entry[]): string[] {
 
 const networkRules = (network: Network, proxyPort?: number): string[] => {
   if (network === "allow") return []
-  if (network === "loopback") {
-    return ["(deny network*)", `(allow network-outbound (remote ip "localhost:*"))`, `(allow network-bind (local ip "localhost:*"))`, `(allow network-inbound (local ip "localhost:*"))`]
-  }
-  if (isAllowlist(network) && proxyPort !== undefined) {
-    return ["(deny network*)", `(allow network-outbound (remote ip "localhost:${proxyPort}"))`]
+  if (isAllowlist(network)) {
+    // Programs that ignore proxy settings reach this machine's own addresses directly where @loopback opens them.
+    const loopback = compileAllowlist(network.allow).filter((rule) => "group" in rule && rule.group === "loopback")
+    return [
+      "(deny network*)",
+      ...(proxyPort !== undefined ? [`(allow network-outbound (remote ip "localhost:${proxyPort}"))`] : []),
+      ...loopback.map((rule) => `(allow network-outbound (remote ip "localhost:${rule.port ?? "*"}"))`),
+      ...(loopback.length ? [`(allow network-bind (local ip "localhost:*"))`, `(allow network-inbound (local ip "localhost:*"))`] : []),
+    ]
   }
   return ["(deny network*)"]
 }
@@ -123,7 +127,7 @@ export interface ProxyBridge {
   socketPath: string
   bunBeBun?: boolean
   ssh?: boolean
-  /** The proxy serves this machine's own addresses, so the bridge leaves nothing out of its reach. */
+  /** The allowlist opens @loopback and the proxy serves this machine's own addresses, so the bridge leaves nothing out of its reach. */
   loopback?: boolean
 }
 
@@ -163,7 +167,7 @@ export function bwrapScript(shell: string, entries: readonly Entry[], drop: read
     })
   const dev = empty ? [`if [ -S /dev/log ]; then set -- --ro-bind /dev/log /dev/log "$@"; fi`, `set -- --dev /dev "$@"`] : []
   const unshareNet = network !== "allow"
-  const useBridge = (isAllowlist(network) || network === "loopback") && bridge !== undefined
+  const useBridge = isAllowlist(network) && bridge !== undefined
   const command = useBridge
     ? `set -- -- /usr/bin/env ${bridge.bunBeBun ? "BUN_BE_BUN=1 " : ""}${POSIX_QUOTE(bridge.runtime)} ${POSIX_QUOTE(bridge.script)} ${bridge.ssh ? "--ssh " : ""}${bridge.loopback ? "--loopback " : ""}${POSIX_QUOTE(bridge.socketPath)} ${POSIX_QUOTE(shell)} "$@"`
     : `set -- -- ${POSIX_QUOTE(shell)} "$@"`
@@ -186,7 +190,7 @@ export interface SandboxOptions {
   /** Variables the command does not inherit. */
   drop?: readonly string[]
   network?: Network
-  /** Active host-side filtering proxy endpoint when `network` is an allowlist, or `loopback` on Linux. */
+  /** Active host-side filtering proxy endpoint when `network` is an allowlist. */
   proxy?: ProxyEndpoint
   /** How patterns are listed on Linux, where the kernel cannot match them. */
   walk?: Walk
@@ -330,7 +334,7 @@ export function createSandbox({ entries, dir, platform = process.platform, drop 
       const mounted = listed()
       linkGaps(mounted)
       let bridge: ProxyBridge | undefined
-      if ((isAllowlist(network) || network === "loopback") && proxy?.kind === "unix") {
+      if (isAllowlist(network) && proxy?.kind === "unix") {
         const bridgePath = put(dir, `proxy-bridge-${hash(PROXY_BRIDGE_SCRIPT)}.mjs`, PROXY_BRIDGE_SCRIPT, 0o600)
         bridge = {
           runtime: canonical(process.execPath),
@@ -338,7 +342,7 @@ export function createSandbox({ entries, dir, platform = process.platform, drop 
           socketPath: proxy.socketPath,
           bunBeBun: Boolean((process.versions as { bun?: string }).bun),
           ssh: hasSshRule(network),
-          loopback: network === "loopback",
+          loopback: hasGroup(network, "loopback"),
         }
       }
       return bwrapScript(shell, withHolders(mounted, entries), names, network, bridge)

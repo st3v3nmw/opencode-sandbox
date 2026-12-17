@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { mkdtempSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { formatPolicy, readSnapshots, removeSnapshot, writeSnapshot, type Snapshot } from "../../src/sandbox/snapshot.ts"
+import { formatPolicy, readSnapshots, writeSnapshot, type Snapshot } from "../src/snapshot.ts"
 
 const snapshot = (project: string, over: Partial<Snapshot> = {}): Snapshot => ({
   project,
@@ -25,8 +25,6 @@ describe("snapshots", () => {
       ["/work/a", true],
       ["/work/b", false],
     ])
-    removeSnapshot(dir, "/work/a")
-    expect(readSnapshots(dir).map((s) => s.project)).toEqual(["/work/b"])
   })
 
   test("are absent when nothing was written, and an unreadable file is skipped", () => {
@@ -38,7 +36,7 @@ describe("formatPolicy", () => {
   test("shows status, timestamp, path table headers, network and dropped env vars, home as ~", () => {
     expect(
       formatPolicy(
-        [snapshot("/home/dev/work/api", { env: [{ name: "API_TOKEN", why: "name" }, { name: "SSH_AUTH_SOCK", why: "default" }] })],
+        [snapshot("/home/dev/work/api", { env: ["API_TOKEN", "SSH_AUTH_SOCK"] })],
         "/home/dev",
       ),
     ).toBe(
@@ -49,8 +47,8 @@ describe("formatPolicy", () => {
         "  ~/.aws                             read-only   config",
         "  network: allow",
         "  env dropped (2):",
-        "    API_TOKEN (name)",
-        "    SSH_AUTH_SOCK (default)",
+        "    API_TOKEN",
+        "    SSH_AUTH_SOCK",
       ].join("\n"),
     )
   })

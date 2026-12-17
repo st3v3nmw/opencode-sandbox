@@ -29,7 +29,6 @@
   "scripts": {
     "test": "bun test",
     "typecheck": "tsc --noEmit",
-    "stats": "bun run cli/stats.ts",
     "policy": "bun run cli/policy.ts"
   },
   "peerDependencies": {

@@ -1,6 +1,6 @@
-import { DEFAULT_DATA_DIR } from "../src/audit/audit.ts"
+import { DEFAULT_DATA_DIR } from "../src/options.ts"
 import { parseArgs, wantsHelp } from "./args.ts"
-import { formatPolicy, readSnapshots } from "../src/sandbox/snapshot.ts"
+import { formatPolicy, readSnapshots } from "../src/snapshot.ts"
 
 const USAGE = `usage: opencode-sandbox policy [--project TEXT] [--data-dir PATH]
 
@@ -21,7 +21,7 @@ try {
   const all = readSnapshots(parsed.value("--data-dir") ?? DEFAULT_DATA_DIR)
   const snapshots = project ? all.filter((s) => s.project.includes(project)) : all
   if (all.length === 0) {
-    console.log('no policy found: it is written when the plugin starts with { "enabled": true }')
+    console.log('no policy found: it is written when OpenCode starts in a project with the plugin loaded')
   } else if (snapshots.length === 0) {
     console.log(`no policy matches project "${project}" (${all.length} ${all.length === 1 ? "project" : "projects"} recorded)`)
   } else {

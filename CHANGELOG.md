@@ -2,6 +2,27 @@
 
 All notable changes are listed here, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Removed
+
+- **Breaking:** the `enabled` option. The sandbox is on whenever the plugin is loaded, so a config that set `"enabled": false` now gets a sandbox. To turn it off, remove the plugin from your OpenCode config. A leftover `enabled` is warned about and ignored.
+- **Breaking:** the audit log, the `auditLog` option, and the `opencode-sandbox stats` command. Refusals still reach the agent as before, but the plugin no longer records them. Existing `audit-*.jsonl` files under `dataDir` are left alone and can be deleted.
+- **Breaking:** the credential defaults. Variables named like a credential, values shaped like a key, and `SSH_AUTH_SOCK` and `SECURITYSESSIONID` are no longer dropped, so `env` drops only what it names. The plugin keeps no opinion about your credentials, and [Recommended configuration](docs/recommended.md) lists names to start from.
+- **Breaking:** the `!NAME` entries of `env`, which existed to keep what the defaults dropped.
+- **Breaking:** the toolchain paths `~/.cargo`, `~/.rustup`, `~/.nvm`, `~/go/pkg` and `${data}/uv`, which are no longer open by default. Add them from the same page.
+
+### Added
+
+- Allowlist groups `@loopback`, `@private` and `@link-local`, with an optional port as in `@private:443`. They open this machine's own addresses, the private ranges, and the link-local ranges, which include the cloud metadata address, and nothing opens them but listing them.
+
+### Changed
+
+- Unknown option keys are warned about and ignored instead of refusing to start, so a config written for another version of the plugin still loads. The warning names the keys the plugin has, and what replaced a key from an earlier version.
+- **Breaking:** `network: "loopback"` is gone. Write `{ "allow": ["@loopback"] }`, which can also list hosts.
+- **Breaking:** `webfetch` and `websearch` follow `network`. An open network lets them through unchecked. An allowlist holds `webfetch` to its entries, each redirect included, and refuses `websearch` and `execute`. `deny` refuses all three. Before, `webfetch` was always screened for private addresses and left to OpenCode's permission rules.
+- **Breaking:** an IP address is reachable only through a group, and a listed hostname that resolves into a group the allowlist does not open is refused.
+
 ## [0.1.0] - 2026-12-16
 
 First release. An OS sandbox for OpenCode, so an agent keeps working while you are away. It continues [opencode-unattended](https://github.com/st3v3nmw/opencode-unattended) after that project dropped its permission judge. Allow what the agent may do in your permission rules, deny what must never run, and let the sandbox be the boundary.
@@ -15,4 +36,5 @@ First release. An OS sandbox for OpenCode, so an agent keeps working while you a
 - A monthly audit log of what the sandbox refused and every connection through its proxy, and `opencode-sandbox stats`, which reports `ALLOWED` and `DENIED` per action and per month.
 - `opencode-sandbox policy`, which prints what the sandbox protects in each project, where each entry came from, and whether it is running there.
 
+[Unreleased]: https://github.com/st3v3nmw/opencode-sandbox/compare/v0.1.0...HEAD
 [0.1.0]: https://github.com/st3v3nmw/opencode-sandbox/releases/tag/v0.1.0
