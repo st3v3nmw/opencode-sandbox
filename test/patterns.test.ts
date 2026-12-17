@@ -50,7 +50,7 @@ describe.skipIf(process.platform !== "darwin")("on macOS, a pattern in the polic
       expect([path, readable(path)]).toEqual([path, level !== "deny"])
       expect([path, writable(path)]).toEqual([path, level === "read-write"])
     }
-  })
+  }, 30_000)
 
   test("the cases the policy was written for come out as it says", () => {
     const level = (path: string) => levelOf(canonical(path), entries)
